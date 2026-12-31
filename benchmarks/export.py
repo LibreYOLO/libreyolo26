@@ -18,7 +18,7 @@ class Pose(torch.nn.Module):
 
     def __init__(self, model, people):
         super().__init__()
-        self.model, self.people = model, people
+        self.model, self.people = model, min(people, model.anchors_t.shape[-1])
 
     def forward(self, x):
         boxes, scores, vectors, visible, quality = self.model(x)

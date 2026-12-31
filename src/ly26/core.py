@@ -2163,6 +2163,8 @@ class CleanExportWrapper(nn.Module):
         self.signed_ltrb = bool(getattr(self.model.head, "signed_ltrb", False))
 
         strides = self.model.head.strides
+        if imgsz % max(strides):
+            raise ValueError(f"imgsz must be a multiple of {max(strides)}, got {imgsz}")
         centers, cell_strides = cell_centers([(imgsz // s, imgsz // s) for s in strides], strides)
         self.register_buffer("anchors_t", centers.T.unsqueeze(0))
         self.register_buffer("strides_t", cell_strides.T.unsqueeze(0))

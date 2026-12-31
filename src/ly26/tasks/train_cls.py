@@ -33,11 +33,8 @@ from torchvision import datasets as tv_datasets
 from torchvision import transforms as T
 from torchvision.transforms import InterpolationMode
 
-try:
-    import yaml
-except ImportError:  # pragma: no cover
-    yaml = None
-
+from ly26.config import read_config
+from ly26.indexed_tar_dataset import _pread_exact
 from ly26.tasks.cls import (
     AnnealedLABBias,
     LibreYOLO26Classifier,
@@ -67,23 +64,6 @@ def _get_turbojpeg():
         except Exception:
             _TJ_HANDLE = False
     return None if _TJ_HANDLE is False else _TJ_HANDLE
-
-
-def _pread_exact(fd: int, length: int, offset: int) -> bytes:
-    buf = os.pread(fd, length, offset)
-    if len(buf) == length:
-        return buf
-    chunks = [buf]
-    rem = length - len(buf)
-    cur = offset + len(buf)
-    while rem > 0:
-        part = os.pread(fd, rem, cur)
-        if not part:
-            raise EOFError(f"Short os.pread at offset={offset} len={length}")
-        chunks.append(part)
-        rem -= len(part)
-        cur += len(part)
-    return b"".join(chunks)
 
 
 def _decode_jpeg_rgb(raw_bytes: bytes) -> np.ndarray:
@@ -121,9 +101,9 @@ class IndexedTarClsDataset(Dataset):
         self.transform = transform
         meta = self.root / "meta"
 
-        self.class_names: List[str] = json.loads((meta / "classes.json").read_text())
+        self.class_names: List[str] = json.loads((meta / "classes.json").read_text(encoding="utf-8"))
         self.num_classes = len(self.class_names)
-        shard_rels: List[str] = json.loads((meta / f"{split}_shards.json").read_text())
+        shard_rels: List[str] = json.loads((meta / f"{split}_shards.json").read_text(encoding="utf-8"))
         self.shard_paths: List[str] = [str(self.root / rel) for rel in shard_rels]
         for p in self.shard_paths:
             if not os.path.isfile(p):
@@ -147,7 +127,7 @@ class IndexedTarClsDataset(Dataset):
             self._fd_pid = pid
         fd = self._fds.get(sid)
         if fd is None:
-            fd = os.open(self.shard_paths[sid], os.O_RDONLY)
+            fd = os.open(self.shard_paths[sid], os.O_RDONLY | getattr(os, "O_BINARY", 0))
             self._fds[sid] = fd
         return fd
 
@@ -789,18 +769,6 @@ def evaluate_cls(
 # 5. Config Loading, HF Upload & Main Training Loop
 # =============================================================================
 
-def load_yaml_with_extends(path: Path) -> Dict[str, Any]:
-    if yaml is None:
-        raise RuntimeError("PyYAML is required to load YAML configs")
-    data = yaml.safe_load(path.read_text()) or {}
-    ext = data.pop("extends", None)
-    if ext:
-        base = load_yaml_with_extends((path.parent / ext).resolve())
-        base.update(data)
-        return base
-    return data
-
-
 def maybe_sync_hf(hf_repo: str, run_name: str, save_dir: Path, files: Sequence[str]) -> None:
     if not hf_repo:
         return
@@ -833,13 +801,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--size", type=str, default="m")
     p.add_argument("--backbone", type=str, default="")
     p.add_argument("--num-classes", type=int, default=1000)
-    p.add_argument("--pretrained", action="store_true", default=True)
-    p.add_argument("--no-pretrained", dest="pretrained", action="store_false")
+    p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--head-dim", type=int, default=0)
-    p.add_argument("--strip-lab", action="store_true", default=True)
-    p.add_argument("--no-strip-lab", dest="strip_lab", action="store_false")
+    p.add_argument("--strip-lab", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--lab-anneal-epochs", type=int, default=5)
-    p.add_argument("--fast-stem", action="store_true", default=False)
+    p.add_argument("--fast-stem", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--fast-stem-mid-ch", type=int, default=32)
     p.add_argument("--stem-align-epochs", type=int, default=3)
     p.add_argument("--stem-align-weight", type=float, default=1.0)
@@ -876,7 +842,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--teacher-backbone", type=str, default="", help="Optional Apache-2.0 timm teacher for soft-logit KL KD")
     p.add_argument("--kd-alpha", type=float, default=0.90, help="Weight on KL distillation loss (1-kd_alpha on CE)")
     p.add_argument("--kd-temp", type=float, default=2.0, help="Temperature for KL distillation")
-    p.add_argument("--smart-head-init", action="store_true", default=False, help="Closed-form ridge init of direct GAP->Linear head from teacher logits")
+    p.add_argument("--smart-head-init", action=argparse.BooleanOptionalAction, default=False, help="Closed-form ridge init of direct GAP->Linear head from teacher logits")
     p.add_argument("--smart-head-batches", type=int, default=64, help="Clean train batches used for closed-form ridge head porting")
 
     # Augmentations & EMA
@@ -893,16 +859,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
     # System
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--compile", action="store_true", default=False)
-    p.add_argument("--no-compile", dest="compile", action="store_false")
+    p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--eval-interval", type=int, default=2)
     p.add_argument("--sync-interval", type=int, default=5)
-    p.add_argument("--export-onnx", action="store_true", default=True)
-    p.add_argument("--no-export-onnx", dest="export_onnx", action="store_false")
+    p.add_argument("--export-onnx", action=argparse.BooleanOptionalAction, default=True)
 
     pre, _ = p.parse_known_args(argv)
     if pre.config:
-        cfg = load_yaml_with_extends(Path(pre.config))
+        cfg = read_config(pre.config)
         valid_dests = {a.dest for a in p._actions}
         defaults = {k.replace("-", "_"): v for k, v in cfg.items() if k.replace("-", "_") in valid_dests}
         p.set_defaults(**defaults)

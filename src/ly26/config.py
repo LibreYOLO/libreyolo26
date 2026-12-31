@@ -413,12 +413,13 @@ def _coerce_value(raw: str) -> Any:
         return raw
 
 
-def _load_recursive(path: Path, seen: set[Path]) -> dict[str, Any]:
+def _load_recursive(path: Path, children: tuple[Path, ...], done: set[Path]) -> dict[str, Any]:
     resolved = path.resolve()
-    if resolved in seen:
+    if resolved in children:
         raise ValueError(f"Circular config extends detected at {resolved}")
-    seen.add(resolved)
-    data = yaml.safe_load(resolved.read_text()) or {}
+    if resolved in done:  # two parents share it, and applying it again would undo the first one
+        return {}
+    data = yaml.safe_load(resolved.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"Config {resolved} must be a YAML mapping")
 
@@ -428,14 +429,15 @@ def _load_recursive(path: Path, seen: set[Path]) -> dict[str, Any]:
         extends = [extends]
     for rel in extends:
         parent = (resolved.parent / rel).resolve()
-        merged.update(_load_recursive(parent, seen))
+        merged.update(_load_recursive(parent, (*children, resolved), done))
     merged.update(data)
+    done.add(resolved)
     return merged
 
 
 def read_config(path: Path | str) -> dict[str, Any]:
     """The settings of a config file and its parents, not checked."""
-    return _load_recursive(Path(path), set())
+    return _load_recursive(Path(path), (), set())
 
 
 def load_config(path: Path | str, overrides: list[str] | None = None) -> dict[str, Any]:
