@@ -1,0 +1,4 @@
+# LibreYOLO26l on your own data:
+# python -m ly26 configs/custom/l.yaml data=dataset.yaml
+extends: [../det/l.yaml, recipe.yaml]
+run_name: LibreYOLO26l-custom

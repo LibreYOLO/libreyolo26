@@ -62,6 +62,26 @@ model.export(format="onnx")  # needs: pip install "libreyolo[onnx]"
 
 更多用法见[中文文档](https://www.libreyolo.com/zh/docs/models/libreyolo26)，与库有关的问题请提交到 [LibreYOLO/libreyolo](https://github.com/LibreYOLO/libreyolo/issues)。
 
+### 用本仓库训练
+
+训练最简单的方式是使用 LibreYOLO 库。如果想用原始研究代码训练，请准备一个 YOLO 格式的数据集文件（例如 Roboflow 导出的文件）：
+
+```bash
+git clone https://github.com/LibreYOLO/libreyolo26 && cd libreyolo26
+pip install -e ".[train]"
+python -m ly26 configs/custom/m.yaml data=path/to/dataset.yaml
+```
+
+预训练权重会自动下载，训练设置与我们的 [RF100-VL 成绩](#微调)所用的相同。训练好的模型可以直接在库中打开，并保留您的类别名称：
+
+```python
+model = LibreYOLO("runs/LibreYOLO26m-custom/best.pt")
+```
+
+- **设置：** 任何设置都可以用 `key=value` 修改，例如 `epochs=50 batch=8 imgsz=960`。
+- **旋转框：** 改用 `configs/obb/m.yaml`，这是我们用于航拍图像的训练设置。在自己的数据上训练分割、姿态和分类，请使用 LibreYOLO 库。
+- **Windows 上训练很慢：** `pip` 在 Windows 上安装的 PyTorch 不支持 GPU，请从 [pytorch.org](https://pytorch.org/get-started/locally) 安装 CUDA 版本。
+
 ### 让您的智能体上手
 
 将下面这段话复制到 Claude Code、Codex、Cursor 或任何其他编程智能体中：
@@ -219,7 +239,7 @@ model.export(format="onnx")  # needs: pip install "libreyolo[onnx]"
 | 目录 | 内容 |
 |:--|:--|
 | [`src/ly26/`](src/ly26/) | 模型定义（`core.py`、`tasks/{cls,obb,pose}.py`）、数据增强、几何算子与训练代码 |
-| [`configs/`](configs/) | 五种任务与五种尺寸的训练配置 |
+| [`configs/`](configs/) | 五种任务与五种尺寸的训练配置，以及用于自己数据的配置（`custom/`） |
 | [`benchmarks/`](benchmarks/) | 精度、ONNX 规模、T4 延迟与绘图脚本以及原始记录 |
 | [`tests/`](tests/) | 架构、几何、增强与各任务的单元测试 |
 
@@ -230,10 +250,10 @@ pip install -e ".[train,dev]"
 pytest
 ```
 
-训练模型时选择对应的配置文件，任何设置都可以用 `key=value` 修改：
+要复现我们在 COCO 上的训练，每步使用 64 张图像（COCO 会自动下载，约 20 GB）：
 
 ```bash
-python -m ly26 configs/det/m.yaml init_ckpt=LibreYOLO26m-obj365.pt batch=16
+python -m ly26 configs/det/m.yaml batch=64
 ```
 
 <br>

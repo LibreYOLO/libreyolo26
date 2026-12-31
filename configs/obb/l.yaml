@@ -6,7 +6,7 @@ run_name: LibreYOLO26l-obb
 # Model
 size: l
 backbone: hgnetv2_b4.ssld_stage2_ft_in1k
-init_ckpt: ""  # path to LibreYOLO26l.pt
+init_ckpt: LibreYOLO26l.pt
 strip_lab: false
 neck_channels: "256,384,512"
 neck_depth: 3

@@ -6,7 +6,7 @@ run_name: LibreYOLO26n-pose
 # Model
 size: n
 backbone: hgnetv2_b0.ssld_stage2_ft_in1k
-init_ckpt: ""  # path to LibreYOLO26n.pt
+init_ckpt: LibreYOLO26n.pt
 fast_stem: true
 fast_stem_act: relu
 fast_stem_mid_ch: 24

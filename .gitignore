@@ -8,6 +8,7 @@ build/
 dist/
 node_modules/
 out/
+runs/
 *.pt
 *.pth
 *.onnx

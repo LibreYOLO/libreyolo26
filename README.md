@@ -62,6 +62,26 @@ model.export(format="onnx")  # needs: pip install "libreyolo[onnx]"
 
 See the [documentation](https://www.libreyolo.com/docs/models/libreyolo26) for full usage, and open library issues in [LibreYOLO/libreyolo](https://github.com/LibreYOLO/libreyolo/issues).
 
+### Training with this repository
+
+The library is the easiest way to train. To train with the original research code instead, you need a dataset file in YOLO format, like the ones Roboflow exports:
+
+```bash
+git clone https://github.com/LibreYOLO/libreyolo26 && cd libreyolo26
+pip install -e ".[train]"
+python -m ly26 configs/custom/m.yaml data=path/to/dataset.yaml
+```
+
+The pretrained weights download by themselves, and the settings are the ones behind our [RF100-VL scores](#fine-tuning). The trained model opens in the library, with your class names:
+
+```python
+model = LibreYOLO("runs/LibreYOLO26m-custom/best.pt")
+```
+
+- **Settings:** change any of them with `key=value`, for example `epochs=50 batch=8 imgsz=960`.
+- **Oriented boxes:** use `configs/obb/m.yaml`, our recipe for aerial images. For segmentation, pose and classification on your own data, use the library.
+- **Slow training on Windows:** `pip` installs PyTorch without GPU support there. Get the CUDA version from [pytorch.org](https://pytorch.org/get-started/locally).
+
 ### Onboard your agent
 
 Copy this into Claude Code, Codex, Cursor or any other coding agent:
@@ -219,7 +239,7 @@ Every model has a backbone that reads the image and a head that gives the answer
 | Path | Contents |
 |:--|:--|
 | [`src/ly26/`](src/ly26/) | Model definitions (`core.py`, `tasks/{cls,obb,pose}.py`), augmentations, geometry and training stack |
-| [`configs/`](configs/) | Training configs for all five tasks and five sizes |
+| [`configs/`](configs/) | Training configs for all five tasks and five sizes, and for your own data (`custom/`) |
 | [`benchmarks/`](benchmarks/) | Accuracy, ONNX cost, T4 latency and chart scripts plus raw records |
 | [`tests/`](tests/) | Architecture, geometry, augmentation and task unit tests |
 
@@ -230,10 +250,10 @@ pip install -e ".[train,dev]"
 pytest
 ```
 
-To train a model, pick its config. Any setting can be changed with `key=value`:
+To train the way we did on COCO, with 64 images per step (COCO downloads by itself, about 20 GB):
 
 ```bash
-python -m ly26 configs/det/m.yaml init_ckpt=LibreYOLO26m-obj365.pt batch=16
+python -m ly26 configs/det/m.yaml batch=64
 ```
 
 <br>

@@ -28,6 +28,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,7 @@ from ly26.attention import PartialAttention
 from ly26.augment import copy_paste, cut_boxes, mosaic_tile
 from ly26.blocks import ConvBNAct, _make_act
 from ly26.boxes import boxes_from_distances, cell_centers, distances_from_boxes
+from ly26.data import read_dataset, yolo_folders
 from ly26.geometry import average_precision_101, box_iou_aligned
 
 try:
@@ -4131,6 +4133,7 @@ class YOLODataset(BaseDetDataset):
         translate_jitter: float = 0.1,
         gpu_augment: bool = True,
         hwc_output: bool = False,
+        num_classes: int = 0,
     ) -> None:
         super().__init__(
             imgsz=imgsz, augment=augment, mosaic_prob=mosaic_prob,
@@ -4140,6 +4143,7 @@ class YOLODataset(BaseDetDataset):
             clean_scale_jitter=clean_scale_jitter, translate_jitter=translate_jitter,
             gpu_augment=gpu_augment, hwc_output=hwc_output,
         )
+        self.num_classes = num_classes
         self.images_dir = Path(images_dir)
         self.labels_dir = Path(labels_dir)
         self.image_paths = sorted(
@@ -4164,7 +4168,13 @@ class YOLODataset(BaseDetDataset):
                 if len(parts) < 5:
                     continue
                 cls_id = int(float(parts[0]))
-                cx, cy, bw, bh = (float(v) for v in parts[1:5])
+                if self.num_classes and not 0 <= cls_id < self.num_classes:
+                    raise ValueError(f"{lbl_path} has class {cls_id}, but the dataset has {self.num_classes} classes")
+                values = [float(v) for v in parts[1:]]
+                if len(values) >= 6:  # an outline, x and y of each point
+                    xs, ys = values[::2], values[1::2]
+                    values = [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, max(xs) - min(xs), max(ys) - min(ys)]
+                cx, cy, bw, bh = values[:4]
                 x1 = (cx - bw * 0.5) * w
                 y1 = (cy - bh * 0.5) * h
                 x2 = (cx + bw * 0.5) * w
@@ -5160,6 +5170,8 @@ def select_device(requested: str) -> Tuple[torch.device, Optional[torch.dtype], 
             dev = torch.device("mps")
         else:
             dev = torch.device("cpu")
+            print("[warning] No GPU found, so this runs on the CPU and is many times slower. On Windows, pip installs PyTorch "
+                  "without NVIDIA support. Get the CUDA version from https://pytorch.org/get-started/locally", flush=True)
     else:
         dev = torch.device(requested)
 
@@ -5826,8 +5838,10 @@ def resolve_checkpoint_path(
     is_main: bool = True,
     is_ddp: bool = False,
 ) -> Path:
-    """Resolve a local checkpoint path or download an `hf://<owner>/<repo>/<file>` URI."""
+    """Resolve a local checkpoint path, or download a released model by its name or an `hf://<owner>/<repo>/<file>` URI."""
     s = str(ckpt_path)
+    if re.fullmatch(r"LibreYOLO26[a-z]+(-[a-z0-9]+)?\.pt", s) and not Path(s).exists():
+        s = f"hf://LibreYOLO/{s[:-3]}/{s}"
     if not s.startswith("hf://"):
         return Path(s)
     repo_id, filename = parse_hf_uri(s)
@@ -6267,6 +6281,12 @@ class IndexedTarDetDataset(BaseDetDataset):
 
 def build_datasets(args: argparse.Namespace):
     data_dir = Path(args.data_dir)
+    folders = None
+    if args.data:
+        if args.task not in ("det", "obb"):
+            raise ValueError("data= trains detection and oriented boxes. For other tasks on your own data, use https://github.com/LibreYOLO/libreyolo")
+        folders, names = read_dataset(args.data)
+        args.dataset, args.num_classes = "yolo", len(names)
     coco_val_json: Optional[Path] = None
     gpu_aug = not args.no_gpu_augment
     hwc_out = bool(getattr(args, "channels_last", False))
@@ -6310,13 +6330,10 @@ def build_datasets(args: argparse.Namespace):
                     if (cand / "images" / "train").exists():
                         root = cand
                         break
-            val_imgs = root / "images" / "val"
-            val_lbls = root / "labels" / "val"
-            if not val_imgs.exists():
-                val_imgs, val_lbls = root / "images" / "valid", root / "labels" / "valid"
+            train_imgs, train_lbls, val_imgs, val_lbls = folders or yolo_folders(root)
             train_ds = YOLOOBBDataset(
-                root / "images" / "train",
-                root / "labels" / "train",
+                train_imgs,
+                train_lbls,
                 imgsz=args.imgsz,
                 augment=True,
                 mosaic_prob=args.mosaic_prob,
@@ -6492,8 +6509,9 @@ def build_datasets(args: argparse.Namespace):
         coco_val_json = data_dir / "meta" / ("zhiyuan_objv2_val.json" if val_split == "val" else "minival.json")
         num_classes = train_ds.num_classes
     elif args.dataset == "yolo":
+        train_imgs, train_lbls, val_imgs, val_lbls = folders or yolo_folders(data_dir)
         train_ds = YOLODataset(
-            data_dir / "images" / "train", data_dir / "labels" / "train",
+            train_imgs, train_lbls, num_classes=args.num_classes,
             imgsz=args.imgsz, augment=True,
             mosaic_prob=args.mosaic_prob, mixup_prob=args.mixup_prob,
             copy_paste_prob=args.copy_paste,
@@ -6504,11 +6522,7 @@ def build_datasets(args: argparse.Namespace):
             clean_scale_jitter=getattr(args, 'clean_scale_jitter', 0.0), translate_jitter=args.translate_jitter,
             gpu_augment=gpu_aug, hwc_output=hwc_out,
         )
-        val_imgs = data_dir / "images" / "val"
-        val_lbls = data_dir / "labels" / "val"
-        if not val_imgs.exists():
-            val_imgs, val_lbls = data_dir / "images" / "valid", data_dir / "labels" / "valid"
-        val_ds = YOLODataset(val_imgs, val_lbls, imgsz=args.imgsz, augment=False, mosaic_prob=0.0, mixup_prob=0.0, gpu_augment=False, hwc_output=hwc_out)
+        val_ds = YOLODataset(val_imgs, val_lbls, num_classes=args.num_classes, imgsz=args.imgsz, augment=False, mosaic_prob=0.0, mixup_prob=0.0, gpu_augment=False, hwc_output=hwc_out)
         num_classes = args.num_classes
     else:
         raise ValueError(f"Unknown dataset={args.dataset!r}")
@@ -6867,7 +6881,7 @@ def run_train(args: argparse.Namespace) -> None:
         torch.manual_seed(args.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(args.seed + rank * 997)
-            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.benchmark = not args.data  # its search takes longer than it saves on a small dataset
             torch.set_float32_matmul_precision("high")
 
         if is_ddp:
@@ -6903,6 +6917,7 @@ def run_train(args: argparse.Namespace) -> None:
             )
 
         train_ds, val_ds, num_classes, coco_val_json = build_datasets(args)
+        class_names = read_dataset(args.data)[1] if args.data else None
         is_pose_task_cfg = getattr(args, "task", "det") == "pose"
         is_obb_task_cfg = getattr(args, "task", "det") == "obb"
         if is_pose_task_cfg:
@@ -7223,6 +7238,8 @@ def run_train(args: argparse.Namespace) -> None:
         grad_accum = max(1, int(args.grad_accum))
         eff_batch = args.batch * grad_accum * world_size
         ema_tau = args.ema_tau if args.ema_tau > 0.0 else 2000.0 * (64.0 / float(max(1, eff_batch)))
+        if ema_tau < 1.0:
+            ema_tau = min(2000.0, max(50.0, ema_tau * args.epochs * len(train_loader) / grad_accum))
         freeze_bb_epochs = int(getattr(args, "freeze_backbone_epochs", 0))
         if freeze_bb_epochs < 0:
             raise ValueError(f"--freeze-backbone-epochs must be >= 0, got {freeze_bb_epochs}")
@@ -8453,6 +8470,7 @@ def run_train(args: argparse.Namespace) -> None:
                     "drop_path_rate": raw_model.drop_path_rate,
                     "eval_iou_thresh": args.eval_iou_thresh,
                     "num_classes": num_classes,
+                    **({"names": class_names} if class_names else {}),
                     "model": raw_model.state_dict(),
                     "ema_model": ema.ema.state_dict() if ema is not None else raw_model.state_dict(),
                     "ema_updates": ema.updates if ema is not None else 0,
@@ -8589,6 +8607,8 @@ def run_train(args: argparse.Namespace) -> None:
                 print("[hf-async] Flushing pending uploads before exit...", flush=True)
                 hf_syncer.flush(timeout=900.0)
             print(f"[done] Training finished. Best mAP50:95 = {best_map:.4f} | Checkpoints in {out_dir}", flush=True)
+            if args.data:
+                print(f'[done] Use it with pip install libreyolo: LibreYOLO("{(out_dir / "best.pt").as_posix()}")', flush=True)
     finally:
         if is_ddp and dist.is_initialized():
             dist.destroy_process_group()
@@ -8671,6 +8691,7 @@ def parse_args() -> argparse.Namespace:
         choices=["synthetic", "coco2017", "obj365", "obj365_minival", "obj365_fullval", "yolo", "dota1"],
         help="Dataset preset (default: synthetic)",
     )
+    p.add_argument("--data", type=str, default="", help="Dataset file in YOLO format, for detection and oriented boxes")
     p.add_argument("--data-dir", type=str, default=default_data_dir, help="Dataset root directory")
     p.add_argument("--imgsz", type=int, default=640, help="Square input resolution (divisible by 32)")
     p.add_argument("--synthetic-train", type=int, default=128, help="Number of synthetic train images")
@@ -8803,7 +8824,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--weight-decay", type=float, default=0.05, help="Weight decay (0 on norm/bias parameters)")
     p.add_argument("--warmup-epochs", type=float, default=3.0, help="Linear warmup epochs")
     p.add_argument("--ema-decay", type=float, default=0.9998, help="EMA target decay")
-    p.add_argument("--ema-tau", type=float, default=0.0, help="EMA warmup tau in optimizer steps (0 = auto 2000*64/batch)")
+    p.add_argument("--ema-tau", type=float, default=0.0, help="EMA warmup tau in optimizer steps (0 = auto 2000*64/batch, below 1 = part of the training)")
     p.add_argument("--eval-ema", action="store_true", help="Evaluate EMA weights instead of live weights")
     p.add_argument("--precise-bn", type=int, default=512, help="Recompute the batch normalization statistics on N training images before the final evaluation (0 = off)")
     p.add_argument("--eval-interval", type=int, default=1, help="Run validation every N epochs")
