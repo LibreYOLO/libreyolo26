@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -21,6 +22,7 @@ from torch.utils.data import Dataset
 
 _TJ_PID: int = -1
 _TJ_HANDLE = None  # False if unavailable, else (TurboJPEG(), TJPF_RGB)
+_FALLBACK_READ_LOCK = threading.Lock()
 
 
 def _get_turbojpeg():
@@ -37,8 +39,33 @@ def _get_turbojpeg():
     return None if _TJ_HANDLE is False else _TJ_HANDLE
 
 
-def _pread_exact(fd: int, length: int, offset: int) -> bytes:
-    """Read exactly `length` bytes at `offset` using os.pread, handling short reads."""
+def _pread_exact(
+    fd: int,
+    length: int,
+    offset: int,
+    lock: Optional[threading.Lock] = None,
+) -> bytes:
+    """Read exactly `length` bytes at `offset`, handling short reads.
+
+    Uses os.pread where available. On platforms without it (Windows), falls back
+    to a lock-guarded os.lseek + os.read loop on the shared file descriptor.
+    """
+    if not hasattr(os, "pread"):
+        read_lock = _FALLBACK_READ_LOCK if lock is None else lock
+        with read_lock:
+            os.lseek(fd, offset, os.SEEK_SET)
+            chunks = []
+            remaining = length
+            while remaining > 0:
+                part = os.read(fd, remaining)
+                if not part:
+                    raise EOFError(
+                        f"Short os.read at offset={offset} len={length}: got {length - remaining} bytes"
+                    )
+                chunks.append(part)
+                remaining -= len(part)
+            return b"".join(chunks)
+
     buf = os.pread(fd, length, offset)
     if len(buf) == length:
         return buf
@@ -89,7 +116,7 @@ class IndexedTarStore:
         meta_dir = self.root / "meta"
 
         classes_path = meta_dir / "classes.json"
-        classes_raw = json.loads(classes_path.read_text())
+        classes_raw = json.loads(classes_path.read_text(encoding="utf-8"))
         if isinstance(classes_raw, dict):
             self.class_names: List[str] = list(classes_raw["names"])
             raw_map = classes_raw.get("idx_to_orig_cat_id")
@@ -112,7 +139,7 @@ class IndexedTarStore:
             subset_indices = np.load(minival_idx_path)
 
         shard_rel_paths: List[str] = json.loads(
-            (meta_dir / f"{base_split}_shards.json").read_text()
+            (meta_dir / f"{base_split}_shards.json").read_text(encoding="utf-8")
         )
         self.shard_paths: List[str] = [str(self.root / rel) for rel in shard_rel_paths]
         for p in self.shard_paths:
@@ -141,6 +168,7 @@ class IndexedTarStore:
         # Lazy per-process file descriptor table (safe across fork)
         self._fd_pid: int = -1
         self._fds: Dict[int, int] = {}
+        self._read_locks: Dict[int, threading.Lock] = {}
 
     def __len__(self) -> int:
         return self._num_samples
@@ -155,11 +183,16 @@ class IndexedTarStore:
         if pid != self._fd_pid:
             # Child after fork: never close inherited fds (parent owns them); drop dict refs
             self._fds = {}
+            self._read_locks = {}
             self._fd_pid = pid
         fd = self._fds.get(shard_id)
         if fd is None:
-            fd = os.open(self.shard_paths[shard_id], os.O_RDONLY)
+            fd = os.open(
+                self.shard_paths[shard_id],
+                os.O_RDONLY | getattr(os, "O_BINARY", 0),
+            )
             self._fds[shard_id] = fd
+            self._read_locks[shard_id] = threading.Lock()
         return fd
 
     def close(self) -> None:
@@ -170,6 +203,7 @@ class IndexedTarStore:
                 except OSError:
                     pass
         self._fds = {}
+        self._read_locks = {}
         self._fd_pid = -1
 
     def __del__(self) -> None:
@@ -200,7 +234,7 @@ class IndexedTarStore:
         off = int(self._byte_offset[ridx])
         length = int(self._byte_len[ridx])
         fd = self._get_fd(sid)
-        return _pread_exact(fd, length, off)
+        return _pread_exact(fd, length, off, self._read_locks[sid])
 
     def decode_bgr(self, idx: int) -> np.ndarray:
         raw = self.read_jpeg_bytes(idx)
@@ -374,7 +408,7 @@ class LibreYOLOIndexedTarDataset(Dataset):
         self._input_dim = value
 
     def enable_cache(self, *args, **kwargs) -> None:
-        """No-op: IndexedTarDataset already streams pre-sized JPEGs via os.pread."""
+        """No-op: IndexedTarDataset already streams pre-sized JPEGs from tar shards."""
         return None
 
     def load_image(self, index: int) -> np.ndarray:
