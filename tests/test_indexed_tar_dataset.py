@@ -148,6 +148,14 @@ def test_indexed_tar_store_reads_utf8_metadata(tmp_path, monkeypatch):
         store.close()
 
 
+@pytest.mark.parametrize("classes", ['"person"', '{"names": "person"}', '{"names": {"0": "cat"}}'])
+def test_indexed_tar_store_refuses_class_names_that_are_not_a_list(tmp_path, classes):
+    root, _, _ = _write_store(tmp_path / "store", [b"payload"], ["cat"])
+    (root / "meta" / "classes.json").write_text(classes, encoding="utf-8")
+    with pytest.raises(ValueError, match="class names must be a JSON list"):
+        IndexedTarStore(root)
+
+
 def test_indexed_tar_store_opens_shards_with_o_binary(tmp_path, monkeypatch):
     payloads = [b"\x00\xffbinary"]
     root, _, shard_path = _write_store(tmp_path / "store", payloads, ["cat"])

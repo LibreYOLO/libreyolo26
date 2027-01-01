@@ -6,14 +6,35 @@ from pathlib import Path
 import yaml
 
 
+def _class_names(names, file: Path) -> list[str]:
+    """The class names in label order, refusing shapes that would reorder or split them."""
+    if isinstance(names, dict):
+        by_number = {}
+        for key, name in names.items():
+            if isinstance(key, bool) or not (isinstance(key, int) or str(key).strip().lstrip("-").isdigit()):
+                raise ValueError(f"{file}: names keys must be class numbers, not {key!r}")
+            number = int(key)
+            if number in by_number:
+                raise ValueError(f"{file}: names has class {number} twice")
+            by_number[number] = name
+        if sorted(by_number) != list(range(len(by_number))):
+            raise ValueError(
+                f"{file}: names keys must be 0 to {len(by_number) - 1} with no gaps, "
+                f"not {sorted(by_number)}"
+            )
+        names = [by_number[number] for number in range(len(by_number))]
+    if not isinstance(names, (list, tuple)):
+        raise ValueError(f"{file}: names must be a list or a mapping of class number to name")
+    return [str(name) for name in names]
+
+
 def read_dataset(file: Path | str) -> tuple[list[Path], list[str]]:
     """The folders [train images, train labels, val images, val labels] and the class names."""
     file = Path(file)
     data = yaml.safe_load(file.read_text(encoding="utf-8"))
     if missing := [key for key in ("train", "val", "names") if not data.get(key)]:
         raise ValueError(f"{file} needs {', '.join(missing)}")
-    names = data["names"]
-    names = [names[i] for i in sorted(names)] if isinstance(names, dict) else names
+    names = _class_names(data["names"], file)
     folders = []
     for split in ("train", "val"):
         value = str(data[split])
@@ -30,7 +51,7 @@ def read_dataset(file: Path | str) -> tuple[list[Path], list[str]]:
         if not labels.is_dir():
             raise FileNotFoundError(f"{file}: {split} has no labels in {labels}")
         folders += [images, labels]
-    return folders, [str(name) for name in names]
+    return folders, names
 
 
 def yolo_folders(root: Path) -> list[Path]:

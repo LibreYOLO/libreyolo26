@@ -84,6 +84,13 @@ def _pread_exact(
     return b"".join(chunks)
 
 
+def _class_names(raw, path: Path) -> List[str]:
+    """The class names from classes.json, refusing a string that would split into letters."""
+    if not isinstance(raw, list):
+        raise ValueError(f"{path}: class names must be a JSON list of names")
+    return [str(name) for name in raw]
+
+
 class IndexedTarStore:
     """
     Fork-safe, mmap-backed reader for unextracted POSIX .tar shards + .npy label bundle.
@@ -118,7 +125,7 @@ class IndexedTarStore:
         classes_path = meta_dir / "classes.json"
         classes_raw = json.loads(classes_path.read_text(encoding="utf-8"))
         if isinstance(classes_raw, dict):
-            self.class_names: List[str] = list(classes_raw["names"])
+            self.class_names: List[str] = _class_names(classes_raw["names"], classes_path)
             raw_map = classes_raw.get("idx_to_orig_cat_id")
             self.idx_to_cat_id: Dict[int, int] = (
                 {int(k): int(v) for k, v in raw_map.items()}
@@ -126,7 +133,7 @@ class IndexedTarStore:
                 else {i: i + 1 for i in range(len(self.class_names))}
             )
         else:
-            self.class_names = list(classes_raw)
+            self.class_names = _class_names(classes_raw, classes_path)
             self.idx_to_cat_id = {i: i + 1 for i in range(len(self.class_names))}
         self.num_classes: int = len(self.class_names)
 
