@@ -55,6 +55,18 @@ def test_says_what_is_wrong_with_a_dataset(tmp_path):
         data.load_raw_np(0)
 
 
+def test_class_names_keep_their_numbers(tmp_path):
+    # Quoted keys are class numbers too, so 10 and 11 stay after 2.
+    names = ", ".join(f'"{i}": class{i}' for i in range(12))
+    file = make(tmp_path, "images/train", "images/val",
+                f"train: images/train\nval: images/val\nnames: {{{names}}}")
+    assert read_dataset(file)[1] == [f"class{i}" for i in range(12)]
+    for text in ("names: person", "names: {0: a, 2: c}", 'names: {0: a, "0": b}'):
+        file.write_text(f"train: images/train\nval: images/val\n{text}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="names"):
+            read_dataset(file)
+
+
 def test_an_outline_becomes_its_box(tmp_path):
     make(tmp_path, "images/train", "images/val", "", label="0 0.3 0.4 0.7 0.4 0.5 0.6\n")
     _, boxes, _, _ = YOLODataset(tmp_path / "images/train", tmp_path / "labels/train").load_raw_np(0)
